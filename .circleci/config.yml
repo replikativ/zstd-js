@@ -1,0 +1,111 @@
+version: 2.1
+
+# Tests on every branch. On main: pack the tarball once, publish exactly that
+# tarball to npm (trusted publishing, no long-lived token), then cut a GitHub
+# release. See PUBLISHING.md for the one-time setup.
+
+jobs:
+  test:
+    docker:
+      - image: cimg/node:lts
+    steps:
+      - checkout
+      - run: node --version
+      - run:
+          name: Tests (WebAssembly checksums, JavaScript fallback, XXH64 reference)
+          command: npm test
+      - run:
+          name: Tests on Bun (JavaScriptCore)
+          command: npx --yes bun@1.3.0 test/test.mjs
+
+  pack:
+    docker:
+      - image: cimg/node:lts
+    steps:
+      - checkout
+      - run:
+          name: Pack the release tarball
+          command: |
+            VERSION=0.1.$(git rev-list --count HEAD)
+            npm version --no-git-tag-version "$VERSION"
+            mkdir -p /home/circleci/release
+            npm pack --pack-destination /home/circleci/release
+            tar -tzf /home/circleci/release/*.tgz
+      - persist_to_workspace:
+          root: /home/circleci
+          paths:
+            - release
+
+  npm-publish:
+    docker:
+      - image: cimg/node:22.14
+    steps:
+      - attach_workspace:
+          at: /home/circleci
+      - run:
+          name: Install OIDC-capable npm CLI
+          command: sudo npm install --global npm@^11.5.1
+      - run:
+          name: Publish the packed tarball to npm
+          command: |
+            TARBALL=$(find /home/circleci/release -name 'replikativ-zstd-*.tgz' -print -quit)
+            test -n "$TARBALL"
+            VERSION=${TARBALL##*replikativ-zstd-}
+            VERSION=${VERSION%.tgz}
+            if npm view "@replikativ/zstd@$VERSION" version >/dev/null 2>&1; then
+              echo "@replikativ/zstd@$VERSION is already published; nothing to do."
+              exit 0
+            fi
+            export NPM_ID_TOKEN=$(circleci run oidc get --claims '{"aud":"npm:registry.npmjs.org"}')
+            npm publish "$TARBALL" --access public
+
+  github-release:
+    docker:
+      - image: cimg/node:lts
+    steps:
+      - attach_workspace:
+          at: /home/circleci
+      - run:
+          name: Create the GitHub release with the tarball
+          command: |
+            TARBALL=$(find /home/circleci/release -name 'replikativ-zstd-*.tgz' -print -quit)
+            VERSION=${TARBALL##*replikativ-zstd-}
+            VERSION=${VERSION%.tgz}
+            API=https://api.github.com/repos/replikativ/zstd-js
+            AUTH="Authorization: Bearer $GITHUB_TOKEN"
+            if curl -sf -H "$AUTH" "$API/releases/tags/v$VERSION" >/dev/null; then
+              echo "release v$VERSION exists; nothing to do."
+              exit 0
+            fi
+            ID=$(curl -sf -H "$AUTH" -X POST "$API/releases" \
+              -d "{\"tag_name\":\"v$VERSION\",\"target_commitish\":\"$CIRCLE_SHA1\",\"name\":\"$VERSION\"}" \
+              | node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => process.stdout.write(String(JSON.parse(s).id)))')
+            curl -sf -H "$AUTH" -H "Content-Type: application/gzip" --data-binary @"$TARBALL" \
+              "https://uploads.github.com/repos/replikativ/zstd-js/releases/$ID/assets?name=$(basename "$TARBALL")" >/dev/null
+
+workflows:
+  build:
+    jobs:
+      - test
+      - pack:
+          filters:
+            branches:
+              only: main
+          requires:
+            - test
+      - npm-publish:
+          context:
+            - npm-publish-zstd
+          filters:
+            branches:
+              only: main
+          requires:
+            - pack
+      - github-release:
+          context:
+            - github-token
+          filters:
+            branches:
+              only: main
+          requires:
+            - npm-publish

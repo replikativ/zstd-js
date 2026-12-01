@@ -1,0 +1,35 @@
+{
+  "name": "@replikativ/zstd",
+  "version": "0.0.0",
+  "description": "Zstandard decompression in plain JavaScript that verifies frame checksums",
+  "type": "module",
+  "main": "./zstd.mjs",
+  "types": "./zstd.d.ts",
+  "exports": {
+    ".": {
+      "types": "./zstd.d.ts",
+      "default": "./zstd.mjs"
+    }
+  },
+  "files": ["zstd.mjs", "zstd.d.ts", "LICENSE", "README.md"],
+  "sideEffects": false,
+  "scripts": {
+    "test": "node test/test.mjs && node --jitless test/test.mjs && node test/xxh64-reference.mjs",
+    "bench": "node bench/bench.mjs"
+  },
+  "keywords": ["zstd", "zstandard", "decompression", "browser", "pure-javascript"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/replikativ/zstd-js.git"
+  },
+  "homepage": "https://github.com/replikativ/zstd-js",
+  "bugs": {
+    "url": "https://github.com/replikativ/zstd-js/issues"
+  },
+  "author": "replikativ",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

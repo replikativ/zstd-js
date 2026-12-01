@@ -1,0 +1,4 @@
+node_modules/
+*.tgz
+xxh64/*.o
+xxh64/*.wasm

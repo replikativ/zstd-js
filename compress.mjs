@@ -79,6 +79,8 @@ let W = null, wStart = 0, wPos = 0, wSize = 0, wAcc = 0, wN = 0;
 // the output and its DataView, set per compress call: the hot loops below keep
 // their own 32-bit accumulator and write it four bytes at a time
 let OUT = null, OUTV = null;
+// the staging buffer frames are compressed into, reused across calls
+let STAGE = new u8(0), STAGEV = new DataView(STAGE.buffer);
 
 function bitsOpen(out, start, size) {
   W = out, wStart = start, wPos = start, wSize = size, wAcc = 0, wN = 0;
@@ -649,11 +651,21 @@ class Context {
     this.seqNorm = new Int16Array(MAX_ML + 1);
     this.litCounts = new i32(256);
     this.huf = [new HuffmanTable(), new HuffmanTable()];
+    this.epoch = 0, this.lastLength = 0;
   }
 
-  reset() {
-    this.longTable.fill(0);
-    this.shortTable.fill(0);
+  // Positions are stored plus `epoch`, which each frame advances past the
+  // last one's, so entries left from earlier frames read as negative
+  // positions -- as empty as zstd-java's zeroed tables, since every lookup
+  // requires a position above the window base (>= 0). Tables are zeroed only
+  // when the epoch would overflow.
+  reset(n) {
+    if (this.epoch + this.lastLength + n + 2 > 0x3fffffff) {
+      this.longTable.fill(0);
+      this.shortTable.fill(0);
+      this.epoch = 0;
+    } else this.epoch += this.lastLength + 1;
+    this.lastLength = n;
     this.windowBase = 0;
     this.rep0 = 1, this.rep1 = 4, this.tmpRep0 = 0, this.tmpRep1 = 0;
     // previous/temporary Huffman tables and the candidates a commit adopts
@@ -672,12 +684,12 @@ class Context {
 
 const contexts = new Map();
 
-function context(p) {
+function context(p, n) {
   const key = p.windowLog * 1024 + p.chainLog * 32 + p.hashLog;
   let c = contexts.get(key);
   if (!c) contexts.set(key, c = new Context(p));
   c.p = p;
-  c.reset();
+  c.reset(n);
   return c;
 }
 
@@ -708,23 +720,8 @@ const P8H = 0xcf1bbcdc | 0, P8L = 0xb7a56463 | 0, P8L0 = P8L & 0xffff, P8L1 = P8
 const P5H = 0xcf, P5L = 0x1bbcdcbb, P5L0 = P5L & 0xffff, P5L1 = P5L >>> 16;
 const P4 = 0x9e3779b1 | 0;
 
-// hash8(v) = (v * P8) >>> (64 - bits): the top bits of the low 64-bit product
-function hash8(dv, p, bits) {
-  const lo = dv.getInt32(p, true), hi = dv.getInt32(p + 4, true);
-  return ((mulhi(lo, P8L0, P8L1) + Math.imul(lo, P8H) + Math.imul(hi, P8L)) >>> 0) >>> (32 - bits);
-}
-
-// hash5(v) = ((v << 24) * P5) >>> (64 - bits)
-function hash5(dv, src, p, bits) {
-  const lo = dv.getInt32(p, true), xl = lo << 24, xh = (lo >>> 8) | (src[p + 4] << 24);
-  return ((mulhi(xl, P5L0, P5L1) + Math.imul(xl, P5H) + Math.imul(xh, P5L)) >>> 0) >>> (32 - bits);
-}
-
-function hashShort(dv, src, p, bits, len) {
-  return len == 5 ? hash5(dv, src, p, bits) : Math.imul(dv.getInt32(p, true), P4) >>> (32 - bits);
-}
-
-// The same hashes from the two little-endian words at a position.
+// hash8(v) = (v * P8) >>> (64 - bits), hash5(v) = ((v << 24) * P5) >>> (64 - bits),
+// hash4(v) = (v * P4) >>> (32 - bits): the top bits of the low product.
 function h8(lo, hi, bits) {
   return ((mulhi(lo, P8L0, P8L1) + Math.imul(lo, P8H) + Math.imul(hi, P8L)) >>> 0) >>> (32 - bits);
 }
@@ -766,7 +763,7 @@ function storeSequence(c, src, anchor, litLength, offsetCode, mlBase) {
 // its trailing literals.
 function doubleFast(c, src, dv, start, size) {
   const p = c.p, sl = Math.max(p.searchLength, 4);
-  const windowBase = c.windowBase;
+  const windowBase = c.windowBase, E = c.epoch;
   const longTable = c.longTable, longBits = p.hashLog, shortTable = c.shortTable, shortBits = p.chainLog;
   const end = start + size, limit = end - 8;
   let ip = start, anchor = start, offset1 = c.rep0, offset2 = c.rep1, saved = 0;
@@ -777,12 +774,12 @@ function doubleFast(c, src, dv, start, size) {
   while (ip < limit) {
     const lo = dv.getInt32(ip, true), hi = dv.getInt32(ip + 4, true);
     const sh = hShort(lo, hi, shortBits, sl);
-    let shortMatch = shortTable[sh];
+    let shortMatch = shortTable[sh] - E;
     const lh = h8(lo, hi, longBits);
-    let longMatch = longTable[lh];
+    let longMatch = longTable[lh] - E;
     const current = ip;
-    longTable[lh] = current;
-    shortTable[sh] = current;
+    longTable[lh] = current + E;
+    shortTable[sh] = current + E;
     let ml, offset;
     if (offset1 > 0 && dv.getInt32(ip + 1 - offset1, true) == dv.getInt32(ip + 1, true)) {
       ml = count(dv, src, ip + 5, end, ip + 5 - offset1) + 4;
@@ -794,9 +791,9 @@ function doubleFast(c, src, dv, start, size) {
         offset = ip - longMatch;
         while (ip > anchor && longMatch > windowBase && src[ip - 1] == src[longMatch - 1]) ip--, longMatch--, ml++;
       } else if (shortMatch > windowBase && dv.getInt32(shortMatch, true) == lo) {
-        const nh = hash8(dv, ip + 1, longBits);
-        let nextMatch = longTable[nh];
-        longTable[nh] = current + 1;
+        const nh = h8(dv.getInt32(ip + 1, true), dv.getInt32(ip + 5, true), longBits);
+        let nextMatch = longTable[nh] - E;
+        longTable[nh] = current + 1 + E;
         if (nextMatch > windowBase && dv.getInt32(nextMatch, true) == dv.getInt32(ip + 1, true) &&
             dv.getInt32(nextMatch + 4, true) == dv.getInt32(ip + 5, true)) {
           ml = count(dv, src, ip + 9, end, nextMatch + 8) + 8;
@@ -820,19 +817,19 @@ function doubleFast(c, src, dv, start, size) {
     anchor = ip;
     if (ip <= limit) {
       let a = dv.getInt32(current + 2, true), b = dv.getInt32(current + 6, true);
-      longTable[h8(a, b, longBits)] = current + 2;
-      shortTable[hShort(a, b, shortBits, sl)] = current + 2;
+      longTable[h8(a, b, longBits)] = current + 2 + E;
+      shortTable[hShort(a, b, shortBits, sl)] = current + 2 + E;
       a = dv.getInt32(ip - 2, true), b = dv.getInt32(ip + 2, true);
-      longTable[h8(a, b, longBits)] = ip - 2;
-      shortTable[hShort(a, b, shortBits, sl)] = ip - 2;
+      longTable[h8(a, b, longBits)] = ip - 2 + E;
+      shortTable[hShort(a, b, shortBits, sl)] = ip - 2 + E;
       while (ip <= limit && offset2 > 0 && dv.getInt32(ip, true) == dv.getInt32(ip - offset2, true)) {
         const rl = count(dv, src, ip + 4, end, ip + 4 - offset2) + 4;
         const t = offset2;
         offset2 = offset1;
         offset1 = t;
         const a = dv.getInt32(ip, true), b = dv.getInt32(ip + 4, true);
-        shortTable[hShort(a, b, shortBits, sl)] = ip;
-        longTable[h8(a, b, longBits)] = ip;
+        shortTable[hShort(a, b, shortBits, sl)] = ip + E;
+        longTable[h8(a, b, longBits)] = ip + E;
         storeSequence(c, src, anchor, 0, 0, rl - 3);
         ip += rl;
         anchor = ip;
@@ -1069,10 +1066,12 @@ function compressBlock(c, src, dv, start, size, out, o, room) {
  * @returns {Uint8Array}
  */
 export function compress(data) {
-  const n = data.length, p = parameters(n), c = context(p);
+  const n = data.length, p = parameters(n), c = context(p, n);
   // zstd-java's buffer is maxCompressedLength; the slack takes over-writes
-  const cap = maxCompressedLength(n), out = new u8(cap + 16);
-  OUT = out, OUTV = new DataView(out.buffer);
+  const cap = maxCompressedLength(n);
+  if (STAGE.length < cap + 16) STAGE = new u8(cap + 16), STAGEV = new DataView(STAGE.buffer);
+  const out = STAGE;
+  OUT = out, OUTV = STAGEV;
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   out[0] = 0x28, out[1] = 0xb5, out[2] = 0x2f, out[3] = 0xfd;
   let o = 4;

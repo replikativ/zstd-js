@@ -76,6 +76,9 @@ export function maxCompressedLength(n) {
 // zstd-java's buffer (its last 8 bytes are reserved).
 
 let W = null, wStart = 0, wPos = 0, wSize = 0, wAcc = 0, wN = 0;
+// the output and its DataView, set per compress call: the hot loops below keep
+// their own 32-bit accumulator and write it four bytes at a time
+let OUT = null, OUTV = null;
 
 function bitsOpen(out, start, size) {
   W = out, wStart = start, wPos = start, wSize = size, wAcc = 0, wN = 0;
@@ -575,24 +578,37 @@ function hufOptimalBits(maxBits, inputSize, maxSymbol) {
   return Math.min(r, HUF_MAX_TABLE_LOG);
 }
 
-// Huffman-codes input[p, p + n) as one stream at out[o, o + size); 0 if it does not fit.
+// Huffman-codes input[p, p + n) as one stream at out[o, o + size); 0 if it
+// does not fit. Symbols are written from the last to the first.
 function hufStream(out, o, size, input, p, n, table) {
   if (size < 8) return 0;
-  bitsOpen(out, o, size);
-  const values = table.values, bits = table.bits;
-  let k = n & ~3;
-  switch (n & 3) {
-    case 3: addBits(values[input[p + k + 2]], bits[input[p + k + 2]]);
-    // fall through
-    case 2: addBits(values[input[p + k + 1]], bits[input[p + k + 1]]);
-    // fall through
-    case 1: addBits(values[input[p + k]], bits[input[p + k]]);
+  const values = table.values, bits = table.bits, dv = OUTV;
+  let pos = o, acc = 0, nb = 0;
+  for (let i = p + n - 1; i >= p; i--) {
+    const sym = input[i], v = values[sym], k = bits[sym];
+    if (nb + k < 32) acc |= v << nb, nb += k;
+    else {
+      dv.setInt32(pos, acc | (v << nb), true);
+      pos += 4;
+      acc = v >>> (32 - nb);
+      nb += k - 32;
+    }
   }
-  for (; k > 0; k--) {
-    const s = input[p + k - 1];
-    addBits(values[s], bits[s]);
+  return closeStream(dv, o, size, pos, acc, nb);
+}
+
+// Appends the end mark and the last bytes; 0 when zstd-java's writer would
+// have overrun its buffer (it keeps the last 8 bytes free).
+function closeStream(dv, o, size, pos, acc, nb) {
+  if (nb + 1 < 32) acc |= 1 << nb, nb += 1;
+  else {
+    dv.setInt32(pos, acc | (1 << nb), true);
+    pos += 4;
+    acc = 0, nb = 0;
   }
-  return bitsClose();
+  if (pos + (nb >> 3) - o >= size - 8) return 0;
+  for (; nb > 0; nb -= 8) OUT[pos++] = acc, acc >>>= 8;
+  return pos - o;
 }
 
 function huf4Streams(out, o, size, input, n, table) {
@@ -958,25 +974,44 @@ function compressSequences(c, out, o, size) {
 
 function encodeSequences(c, out, o, size, mlT, ofT, llT) {
   const mlc = c.mlCodes, ofc = c.ofCodes, llc = c.llCodes;
-  const lls = c.litLengths, mls = c.matchLengths, ofs = c.offsets, n = c.seqCount;
-  bitsOpen(out, o, size);
+  const lls = c.litLengths, mls = c.matchLengths, ofs = c.offsets, n = c.seqCount, dv = OUTV;
+  const mlNext = mlT.nextState, mlDnb = mlT.dnb, mlDfs = mlT.dfs;
+  const ofNext = ofT.nextState, ofDnb = ofT.dnb, ofDfs = ofT.dfs;
+  const llNext = llT.nextState, llDnb = llT.dnb, llDfs = llT.dfs;
+  let pos = o, acc = 0, nb = 0, v, k;
+  // put(v, k): append the low k bits of v (k <= 31)
   let mlS = mlT.begin(mlc[n - 1]), ofS = ofT.begin(ofc[n - 1]), llS = llT.begin(llc[n - 1]);
-  addBits(lls[n - 1], LL_BITS[llc[n - 1]]);
-  addBits(mls[n - 1], ML_BITS[mlc[n - 1]]);
-  addBits(ofs[n - 1], ofc[n - 1]);
-  for (let k = n - 2; k >= 0; k--) {
-    const lc = llc[k], oc = ofc[k], mc = mlc[k];
-    ofS = ofT.encode(ofS, oc);
-    mlS = mlT.encode(mlS, mc);
-    llS = llT.encode(llS, lc);
-    addBits(lls[k], LL_BITS[lc]);
-    addBits(mls[k], ML_BITS[mc]);
-    addBits(ofs[k], oc);
+  for (let i = n - 1; i >= 0; i--) {
+    const lc = llc[i], oc = ofc[i], mc = mlc[i];
+    if (i < n - 1) {
+      // the three state transitions: offset, match length, literal length
+      k = (ofS + ofDnb[oc]) >>> 16, v = ofS & ((1 << k) - 1), ofS = ofNext[(ofS >>> k) + ofDfs[oc]];
+      if (nb + k < 32) acc |= v << nb, nb += k;
+      else { dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
+      k = (mlS + mlDnb[mc]) >>> 16, v = mlS & ((1 << k) - 1), mlS = mlNext[(mlS >>> k) + mlDfs[mc]];
+      if (nb + k < 32) acc |= v << nb, nb += k;
+      else { dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
+      k = (llS + llDnb[lc]) >>> 16, v = llS & ((1 << k) - 1), llS = llNext[(llS >>> k) + llDfs[lc]];
+      if (nb + k < 32) acc |= v << nb, nb += k;
+      else { dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
+    }
+    k = LL_BITS[lc], v = lls[i] & ((1 << k) - 1);
+    if (nb + k < 32) acc |= v << nb, nb += k;
+    else { dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
+    k = ML_BITS[mc], v = mls[i] & ((1 << k) - 1);
+    if (nb + k < 32) acc |= v << nb, nb += k;
+    else { dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
+    k = oc, v = ofs[i] & ((1 << k) - 1);
+    if (nb + k < 32) acc |= v << nb, nb += k;
+    else { dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
   }
-  mlT.finish(mlS);
-  ofT.finish(ofS);
-  llT.finish(llS);
-  const s = bitsClose();
+  // final states: match length, offset, literal length
+  for (const [st, lg] of [[mlS, mlT.log], [ofS, ofT.log], [llS, llT.log]]) {
+    k = lg, v = st & ((1 << k) - 1);
+    if (nb + k < 32) acc |= v << nb, nb += k;
+    else { dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
+  }
+  const s = closeStream(dv, o, size, pos, acc, nb);
   if (s <= 0) throw new Error('output buffer too small');
   return s;
 }
@@ -1023,6 +1058,7 @@ export function compress(data) {
   const n = data.length, p = parameters(n), c = context(p);
   // zstd-java's buffer is maxCompressedLength; the slack takes over-writes
   const cap = maxCompressedLength(n), out = new u8(cap + 16);
+  OUT = out, OUTV = new DataView(out.buffer);
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   out[0] = 0x28, out[1] = 0xb5, out[2] = 0x2f, out[3] = 0xfd;
   let o = 4;

@@ -97,6 +97,17 @@ for (const f of fs.readdirSync(new URL('decompression-errors/', golden)).filter(
   const x = fixtures.find((x) => x.raw.length > 100).frame;
   rejects('trailing byte', new Uint8Array(Buffer.concat([x, Buffer.from([2])])));
 }
+{
+  // hand-built edge frames (test/edge/README.md), shared with zstd-java
+  const edge = (f) => new Uint8Array(fs.readFileSync(new URL(`./edge/${f}`, import.meta.url)));
+  rejects('compressed block larger than the window', edge('e13b_win1k_cblock_1025_INVALID.zst'));
+  rejects('block decoding to more than the window', edge('e14_win1k_decoded_1031_INVALID.zst'));
+  rejects('data after a 1-byte zero sequence count', edge('e09c_zeroseq_extra_INVALID.zst'));
+  rejects('treeless block in a frame without a Huffman table', edge('huffman-table-per-frame_INVALID.zst'));
+  const e10 = edge('e10_repeat_rle_tables.zst');
+  check('repeated RLE tables, two-byte sequences section', e10, new Uint8Array(zlib.zstdDecompressSync(e10)));
+  if (decompress(new Uint8Array(0)).length !== 0) fail('empty input', 'not empty');
+}
 
 // 7. XXH64: the live backend against the JavaScript one and known values
 if (xxh64lo(new Uint8Array(0), 0, 0) !== 0x51d8e999) fail('xxh64 of empty input');

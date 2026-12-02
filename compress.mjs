@@ -1056,3 +1056,6 @@ export function compress(data) {
   out[o] = h, out[o + 1] = h >>> 8, out[o + 2] = h >>> 16, out[o + 3] = h >>> 24;
   return out.slice(0, o + 4);
 }
+
+// for the tests: the normalization that replaces Java's 64-bit arithmetic
+export { normalizeCounts as _normalizeCounts };

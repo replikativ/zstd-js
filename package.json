@@ -1,7 +1,7 @@
 {
   "name": "@replikativ/zstd",
   "version": "0.0.0",
-  "description": "Zstandard decompression in plain JavaScript that verifies frame checksums",
+  "description": "Zstandard in plain JavaScript: decompression that verifies frame checksums, and compression",
   "type": "module",
   "main": "./zstd.mjs",
   "types": "./zstd.d.ts",
@@ -9,15 +9,36 @@
     ".": {
       "types": "./zstd.d.ts",
       "default": "./zstd.mjs"
+    },
+    "./compress": {
+      "types": "./compress.d.ts",
+      "default": "./compress.mjs"
     }
   },
-  "files": ["zstd.mjs", "zstd.d.ts", "LICENSE", "README.md"],
+  "files": [
+    "zstd.mjs",
+    "zstd.d.ts",
+    "compress.mjs",
+    "compress.d.ts",
+    "LICENSE",
+    "LICENSE-APACHE",
+    "NOTICE",
+    "NOTICE-aircompressor.md",
+    "README.md"
+  ],
   "sideEffects": false,
   "scripts": {
-    "test": "node test/test.mjs && node --jitless test/test.mjs && node test/xxh64-reference.mjs",
-    "bench": "node bench/bench.mjs"
+    "test": "node test/test.mjs && node --jitless test/test.mjs && node test/xxh64-reference.mjs && node test/compress.mjs && node --jitless test/compress.mjs",
+    "bench": "node bench/bench.mjs && node bench/compress.mjs"
   },
-  "keywords": ["zstd", "zstandard", "decompression", "browser", "pure-javascript"],
+  "keywords": [
+    "zstd",
+    "zstandard",
+    "compression",
+    "decompression",
+    "browser",
+    "pure-javascript"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/replikativ/zstd-js.git"
@@ -27,7 +48,7 @@
     "url": "https://github.com/replikativ/zstd-js/issues"
   },
   "author": "replikativ",
-  "license": "MIT",
+  "license": "MIT AND Apache-2.0",
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"

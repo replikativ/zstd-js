@@ -1,0 +1,22 @@
+@replikativ/zstd
+================
+
+zstd.mjs is derived from fzstd (https://github.com/101arrowz/fzstd),
+Copyright (c) 2020 Arjun Barrett, under the MIT License (see LICENSE).
+
+compress.mjs is a JavaScript port of zstd-java
+(https://github.com/replikativ/zstd-java), which is derived from
+aircompressor's pure-Java Zstandard implementation
+(https://github.com/airlift/aircompressor). Both are licensed under the
+Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0),
+and so is compress.mjs; the License is in LICENSE-APACHE. aircompressor's own notice is reproduced in
+NOTICE-aircompressor.md.
+
+Modifications in the port by the replikativ contributors: 64-bit arithmetic
+on 32-bit halves; bit streams written through a 32-bit accumulator, four bytes
+at a time, stopping at the same limit as zstd-java's writer; hash tables whose
+entries carry a per-call offset (an epoch) instead of being zeroed for each
+call; and the FSE count normalization in exact double arithmetic. It includes
+the fix of zstd-java 0.1.14 that discards a Huffman table built for a block
+stored raw (in aircompressor 3.16 and zstd-java 0.1.13, a later block could
+reuse that table, and the frame could not be decoded).

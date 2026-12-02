@@ -152,17 +152,21 @@ function readHuffman(dat, bt) {
     // is corruption, zstd's truncated_huff_state.zst)
     if (fpos - 2 * ncLog < epos) err();
     wc = -1;
+    // At most 255 weights. The bound also ends the loop: a state can take
+    // 0 bits, so on corrupt input fpos alone may never reach epos.
     for (;;) {
       fpos -= b1;
       if (fpos < epos) break;
       let c = fpos >> 3;
       st1 += ((dat[c] | (dat[c + 1] << 8)) >> (fpos & 7)) & ((1 << b1) - 1);
-      W[++wc] = FSYM[st1];
+      if (++wc > 254) err();
+      W[wc] = FSYM[st1];
       fpos -= b2;
       if (fpos < epos) break;
       c = fpos >> 3;
       st2 += ((dat[c] | (dat[c + 1] << 8)) >> (fpos & 7)) & ((1 << b2) - 1);
-      W[++wc] = FSYM[st2];
+      if (++wc > 254) err();
+      W[wc] = FSYM[st2];
       b1 = FNB[st1], st1 = FNS[st1], b2 = FNB[st2], st2 = FNS[st2];
     }
     if (++wc > 255) err();
@@ -723,10 +727,16 @@ function decompressFrames(dat, buf, verify) {
     let fend = -1;
     if (fcs >= 0) {
       fend = op + fcs;
-      if (!out) out = new u8(fcs);
-      else if (fend > out.length) {
-        if (buf) err('output buffer too small');
-        out = grow(out, fend);
+      if (buf) {
+        if (fend > out.length) err('output buffer too small');
+      } else {
+        // The declared size is trusted up to what the remaining input could
+        // plausibly expand to: a corrupt frame must not decide a huge
+        // allocation. Beyond that the output grows as blocks decode, and the
+        // size is still checked at the end of the frame.
+        const want = Math.min(fend, op + Math.max(1 << 20, 64 * (len - bt)));
+        if (!out) out = new u8(want - op);
+        else if (want > out.length) out = grow(out, want);
       }
     } else if (!out) out = new u8(Math.max(bmax, 1 << 16));
     for (;;) {
@@ -737,8 +747,8 @@ function decompressFrames(dat, buf, verify) {
       const csz = type == 1 ? 1 : bs;
       if (bt + csz > len) err('unexpected EOF');
       let re = op + bmax;
-      if (fend >= 0) { if (re > fend) re = fend; }
-      else if (re > out.length) {
+      if (fend >= 0 && re > fend) re = fend;
+      if (re > out.length) {
         if (buf) re = out.length;
         else out = grow(out, re);
       }

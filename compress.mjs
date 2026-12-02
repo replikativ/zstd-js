@@ -724,6 +724,17 @@ function hashShort(dv, src, p, bits, len) {
   return len == 5 ? hash5(dv, src, p, bits) : Math.imul(dv.getInt32(p, true), P4) >>> (32 - bits);
 }
 
+// The same hashes from the two little-endian words at a position.
+function h8(lo, hi, bits) {
+  return ((mulhi(lo, P8L0, P8L1) + Math.imul(lo, P8H) + Math.imul(hi, P8L)) >>> 0) >>> (32 - bits);
+}
+
+function hShort(lo, hi, bits, len) {
+  if (len != 5) return Math.imul(lo, P4) >>> (32 - bits);
+  const xl = lo << 24, xh = (lo >>> 8) | (hi << 24);
+  return ((mulhi(xl, P5L0, P5L1) + Math.imul(xl, P5H) + Math.imul(xh, P5L)) >>> 0) >>> (32 - bits);
+}
+
 // length of the common prefix of src[a..] and src[b..], at most limit - a
 function count(dv, src, a, limit, b) {
   const remaining = limit - a;
@@ -764,9 +775,10 @@ function doubleFast(c, src, dv, start, size) {
   if (offset2 > maxRep) saved = offset2, offset2 = 0;
   if (offset1 > maxRep) saved = offset1, offset1 = 0;
   while (ip < limit) {
-    const sh = hashShort(dv, src, ip, shortBits, sl);
+    const lo = dv.getInt32(ip, true), hi = dv.getInt32(ip + 4, true);
+    const sh = hShort(lo, hi, shortBits, sl);
     let shortMatch = shortTable[sh];
-    const lh = hash8(dv, ip, longBits);
+    const lh = h8(lo, hi, longBits);
     let longMatch = longTable[lh];
     const current = ip;
     longTable[lh] = current;
@@ -777,12 +789,11 @@ function doubleFast(c, src, dv, start, size) {
       ip++;
       storeSequence(c, src, anchor, ip - anchor, 0, ml - 3);
     } else {
-      if (longMatch > windowBase && dv.getInt32(longMatch, true) == dv.getInt32(ip, true) &&
-          dv.getInt32(longMatch + 4, true) == dv.getInt32(ip + 4, true)) {
+      if (longMatch > windowBase && dv.getInt32(longMatch, true) == lo && dv.getInt32(longMatch + 4, true) == hi) {
         ml = count(dv, src, ip + 8, end, longMatch + 8) + 8;
         offset = ip - longMatch;
         while (ip > anchor && longMatch > windowBase && src[ip - 1] == src[longMatch - 1]) ip--, longMatch--, ml++;
-      } else if (shortMatch > windowBase && dv.getInt32(shortMatch, true) == dv.getInt32(ip, true)) {
+      } else if (shortMatch > windowBase && dv.getInt32(shortMatch, true) == lo) {
         const nh = hash8(dv, ip + 1, longBits);
         let nextMatch = longTable[nh];
         longTable[nh] = current + 1;
@@ -808,17 +819,20 @@ function doubleFast(c, src, dv, start, size) {
     ip += ml;
     anchor = ip;
     if (ip <= limit) {
-      longTable[hash8(dv, current + 2, longBits)] = current + 2;
-      shortTable[hashShort(dv, src, current + 2, shortBits, sl)] = current + 2;
-      longTable[hash8(dv, ip - 2, longBits)] = ip - 2;
-      shortTable[hashShort(dv, src, ip - 2, shortBits, sl)] = ip - 2;
+      let a = dv.getInt32(current + 2, true), b = dv.getInt32(current + 6, true);
+      longTable[h8(a, b, longBits)] = current + 2;
+      shortTable[hShort(a, b, shortBits, sl)] = current + 2;
+      a = dv.getInt32(ip - 2, true), b = dv.getInt32(ip + 2, true);
+      longTable[h8(a, b, longBits)] = ip - 2;
+      shortTable[hShort(a, b, shortBits, sl)] = ip - 2;
       while (ip <= limit && offset2 > 0 && dv.getInt32(ip, true) == dv.getInt32(ip - offset2, true)) {
         const rl = count(dv, src, ip + 4, end, ip + 4 - offset2) + 4;
         const t = offset2;
         offset2 = offset1;
         offset1 = t;
-        shortTable[hashShort(dv, src, ip, shortBits, sl)] = ip;
-        longTable[hash8(dv, ip, longBits)] = ip;
+        const a = dv.getInt32(ip, true), b = dv.getInt32(ip + 4, true);
+        shortTable[hShort(a, b, shortBits, sl)] = ip;
+        longTable[h8(a, b, longBits)] = ip;
         storeSequence(c, src, anchor, 0, 0, rl - 3);
         ip += rl;
         anchor = ip;

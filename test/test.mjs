@@ -75,6 +75,26 @@ for (let t = 0; t < 3000; t++) {
   try { decompress(f); } catch (e) { if (!(e instanceof ZstdError)) fail(`fuzz ${x.name}`, `${e.constructor.name}: ${e.message}`); }
 }
 
+// 5b. A corrupt Huffman weight table whose FSE states take 0 bits: the weight
+// loop never advanced and decoding hung (found by differential fuzzing). It
+// must fail, and fast.
+{
+  const f = new Uint8Array(fs.readFileSync(new URL('./regressions/huffman-weights-zero-bit-states.zst', import.meta.url)));
+  const t = Date.now();
+  try { decompress(f); fail('zero-bit Huffman weight states', 'decoded'); }
+  catch (e) { if (!(e instanceof ZstdError)) fail('zero-bit Huffman weight states', `${e.constructor.name}: ${e.message}`); }
+  if (Date.now() - t > 1000) fail('zero-bit Huffman weight states', `took ${Date.now() - t} ms`);
+}
+
+// 5c. A 16-byte frame declaring 2^32 bytes of content: the output used to be
+// allocated at the declared size before decoding. It must fail with the size
+// mismatch, without that allocation (try it under `ulimit -v`).
+{
+  const f = new Uint8Array(fs.readFileSync(new URL('./regressions/declared-size-2pow32.zst', import.meta.url)));
+  try { decompress(f); fail('declared size 2^32', 'decoded'); }
+  catch (e) { if (!(e instanceof ZstdError) || !/content size/.test(e.message)) fail('declared size 2^32', `${e.constructor.name}: ${e.message}`); }
+}
+
 // 6. zstd's golden vectors (test/golden, BSD) and decoder rules
 const golden = new URL('./golden/', import.meta.url);
 for (const f of fs.readdirSync(new URL('decompression/', golden))) {

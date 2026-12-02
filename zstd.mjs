@@ -148,6 +148,9 @@ function readHuffman(dat, bt) {
     if (!lb || last <= ebt - 1) err();
     let st1 = 0, st2 = 0, b1 = ncLog, b2 = ncLog;
     let fpos = (last << 3) + hib(lb);
+    // both initial states must be in the stream (libzstd: a truncated state
+    // is corruption, zstd's truncated_huff_state.zst)
+    if (fpos - 2 * ncLog < epos) err();
     wc = -1;
     for (;;) {
       fpos -= b1;
@@ -329,13 +332,15 @@ function decodeBlock(dat, dv, bt, ebt, out, ov, op, re) {
   }
   if (bt >= ebt) err();
   let ns = dat[bt++];
-  if (!ns) {
-    copyLit(lit, lp, out, op, lss);
-    return op + lss;
-  }
   if (ns > 127) {
     if (ns == 255) ns = (dat[bt] | (dat[bt + 1] << 8)) + 0x7F00, bt += 2;
     else ns = ((ns - 128) << 8) | dat[bt++];
+  }
+  if (!ns) {
+    // no sequences (the 2-byte form may say 0 too): the block ends here
+    if (bt != ebt) err();
+    copyLit(lit, lp, out, op, lss);
+    return op + lss;
   }
   const scm = dat[bt++];
   if (scm & 3) err();
@@ -738,6 +743,8 @@ function decompressFrames(dat, buf, verify) {
         else out = grow(out, re);
       }
       if (type == 2) {
+        // blocks are limited to min(window, 128 KiB) (RFC 8878 3.1.1.2.4)
+        if (bs > bmax) err();
         if (!ov || ov.buffer !== out.buffer) ov = new DataView(out.buffer, out.byteOffset, out.length);
         op = decodeBlock(dat, dv, bt, bt + bs, out, ov, op, re);
       }

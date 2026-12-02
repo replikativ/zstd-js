@@ -75,7 +75,30 @@ for (let t = 0; t < 3000; t++) {
   try { decompress(f); } catch (e) { if (!(e instanceof ZstdError)) fail(`fuzz ${x.name}`, `${e.constructor.name}: ${e.message}`); }
 }
 
-// 6. XXH64: the live backend against the JavaScript one and known values
+// 6. zstd's golden vectors (test/golden, BSD) and decoder rules
+const golden = new URL('./golden/', import.meta.url);
+for (const f of fs.readdirSync(new URL('decompression/', golden))) {
+  const b = new Uint8Array(fs.readFileSync(new URL(`decompression/${f}`, golden)));
+  check(`golden ${f}`, b, new Uint8Array(zlib.zstdDecompressSync(b)));
+}
+const rejects = (name, b) => {
+  try { decompress(b); fail(name, 'accepted'); }
+  catch (e) { if (!(e instanceof ZstdError)) fail(name, `${e.constructor.name}: ${e.message}`); }
+};
+for (const f of fs.readdirSync(new URL('decompression-errors/', golden)).filter((f) => f.endsWith('.zst'))) {
+  rejects(`golden error ${f}`, new Uint8Array(fs.readFileSync(new URL(`decompression-errors/${f}`, golden))));
+}
+{
+  // a 2 KiB raw block in a frame with a 1 KiB window (RFC 8878 3.1.1.2.4)
+  const h = 1 + (2048 << 3), f = new Uint8Array(9 + 2048);
+  f.set([0x28, 0xb5, 0x2f, 0xfd, 0, 0, h & 255, (h >> 8) & 255, h >> 16]);
+  rejects('block larger than the window', f);
+  // a byte after the last frame
+  const x = fixtures.find((x) => x.raw.length > 100).frame;
+  rejects('trailing byte', new Uint8Array(Buffer.concat([x, Buffer.from([2])])));
+}
+
+// 7. XXH64: the live backend against the JavaScript one and known values
 if (xxh64lo(new Uint8Array(0), 0, 0) !== 0x51d8e999) fail('xxh64 of empty input');
 for (let n = 0; n < 300; n++) {
   const b = new Uint8Array(n * 13 + (n % 5));

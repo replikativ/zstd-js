@@ -16,7 +16,9 @@ Modifications in the port by the replikativ contributors: 64-bit arithmetic
 on 32-bit halves; bit streams written through a 32-bit accumulator, four bytes
 at a time, stopping at the same limit as zstd-java's writer; hash tables whose
 entries carry a per-call offset (an epoch) instead of being zeroed for each
-call; and the FSE count normalization in exact double arithmetic. It includes
-the fix of zstd-java 0.1.14 that discards a Huffman table built for a block
-stored raw (in aircompressor 3.16 and zstd-java 0.1.13, a later block could
-reuse that table, and the frame could not be decoded).
+call; and the FSE count normalization in exact double arithmetic. It follows
+zstd-java 0.1.15, which fixes aircompressor 3.16: a Huffman table built for a
+block stored raw is discarded (otherwise a later block could reuse it, and the
+frame could not be decoded); byte 0 is sorted with the other symbols when
+building Huffman codes; a block whose sequences do not fit is stored raw; and
+no table of more than 128 raw Huffman weights is written.

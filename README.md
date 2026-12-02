@@ -111,13 +111,18 @@ This needs Node 22.15 or newer, because the reference zstd library in
 - the reference encoder at levels 1 to 19, with and without checksums and
   content sizes;
 - concatenated and skippable frames;
+- zstd's own golden vectors (`test/golden`, BSD): valid frames decode as libzstd
+  decodes them, invalid ones are rejected, and the compression inputs
+  round-trip;
+- frames that break the format's limits: a block larger than its window, and
+  data after the last frame;
 - that every bit flip in a checksummed frame is rejected;
 - fuzzed and truncated input;
 - XXH64 against a BigInt implementation of the specification.
 
 For compression (`test/compress.mjs`):
 
-- byte identity with zstd-java 0.1.13 on 100 frames: the decompression fixtures
+- byte identity with zstd-java 0.1.15 on 103 frames: the decompression fixtures
   and `test/compress-fixtures`, seeded inputs that reach the compressor's rarer
   paths (long literals and matches, RLE and raw blocks, raw and FSE-coded
   Huffman weights, Huffman table reuse across blocks, the FSE normalization

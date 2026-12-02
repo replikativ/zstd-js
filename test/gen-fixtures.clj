@@ -2,7 +2,7 @@
 ;; encoder than the reference library the tests use as oracle), with checksums.
 ;; Inputs are synthetic and seeded, so the fixtures are reproducible:
 ;;
-;;   clojure -Sdeps '{:deps {org.replikativ/zstd-java {:mvn/version "0.1.13"}}}' -M test/gen-fixtures.clj
+;;   clojure -Sdeps '{:deps {org.replikativ/zstd-java {:mvn/version "0.1.15"}}}' -M test/gen-fixtures.clj
 (import '[org.replikativ.zstd ZstdJavaCompressor] '[java.util Arrays Random])
 
 (def rnd (Random. 42))

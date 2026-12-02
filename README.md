@@ -1,15 +1,22 @@
 # @replikativ/zstd
 
-Zstandard decompression in plain JavaScript that verifies frame checksums. It is
-one ES module with no dependencies, about 14 KB minified (6 KB gzipped). It needs
-only typed arrays, so the same code runs in browsers and server runtimes. It is
-tested on V8 (Node), JavaScriptCore (Bun) and SpiderMonkey (gjs).
+Zstandard in plain JavaScript: decompression that verifies frame checksums, and
+compression. Each is one ES module with no dependencies, needing only typed
+arrays, so the same code runs in browsers and server runtimes. Both are tested
+on V8 (Node), JavaScriptCore (Bun) and SpiderMonkey (gjs).
 
 ```js
 import { decompress } from '@replikativ/zstd';
+import { compress } from '@replikativ/zstd/compress';
 
-const bytes = decompress(compressed); // Uint8Array in, Uint8Array out
+const frame = compress(bytes);      // Uint8Array in, Uint8Array out
+const back = decompress(frame);
 ```
+
+| module | minified | gzipped |
+|---|---|---|
+| `@replikativ/zstd` (decompression) | 14.1 KB | 6.3 KB |
+| `@replikativ/zstd/compress` (compression; bundled alone, it keeps only the checksum from the decoder module) | 24.7 KB | 10.2 KB |
 
 It started as [fzstd](https://github.com/101arrowz/fzstd) and rewrites its
 decoding loops. Compared with fzstd:
@@ -36,8 +43,20 @@ decompress(data: Uint8Array, out?: Uint8Array, verify = true): Uint8Array
 `ZstdError` is the error class. `xxh64Backend()` reports which checksum
 implementation is in use.
 
-Not supported: dictionaries, which throw an error, and streaming input. The
-module only decompresses.
+Not supported: dictionaries, which throw an error, and streaming input.
+
+```ts
+// @replikativ/zstd/compress
+compress(data: Uint8Array): Uint8Array
+maxCompressedLength(n: number): number
+```
+
+`compress` writes one frame with the content size and an XXH64 checksum. Its
+output is byte for byte what [zstd-java](https://github.com/replikativ/zstd-java)
+writes for the same input: it is a port of zstd-java's compressor, zstd's
+level-3 double-fast strategy. The JVM and the browser therefore produce the
+same blobs. There is one level; on database index nodes it compresses exactly
+as well as the reference library at level 3.
 
 ## Checksums and WebAssembly
 
@@ -62,8 +81,21 @@ busy machine:
 | JavaScriptCore (Bun 1.3) | 126 | 241 | 483 (Bun) |
 | SpiderMonkey 140 (gjs) | 64 | 128 | – |
 
+Compression, in MB/s on the same index nodes (18.3 MB in 2,964 nodes), and on
+the compressor's test inputs (10 MB, text to random):
+
+| engine | nodes | test inputs | native zstd level 3 (nodes / test inputs) |
+|---|---|---|---|
+| V8 (Node 24) | 77 | 75 | 173 / 236 (node:zlib) |
+| JavaScriptCore (Bun 1.3) | 99 | 108 | 165 / 252 (Bun) |
+| SpiderMonkey 140 (gjs) | 39 | 52 | – |
+
+Compressed sizes are those of zstd-java, and on the nodes those of the
+reference library at level 3 (ratio 5.80 for both).
+
 Run `npm run bench` to measure on the test fixtures, or
-`node bench/bench.mjs <dir>` for a directory of `.zst` files.
+`node bench/bench.mjs <dir>` for a directory of `.zst` files and
+`node bench/compress.mjs <dir>` for a directory of `.raw` files.
 
 ## Testing
 
@@ -83,11 +115,26 @@ This needs Node 22.15 or newer, because the reference zstd library in
 - fuzzed and truncated input;
 - XXH64 against a BigInt implementation of the specification.
 
-The suite runs once with WebAssembly and once without (`--jitless`). CI also
-runs it on Bun.
+For compression (`test/compress.mjs`):
+
+- byte identity with zstd-java 0.1.13 on 100 frames: the decompression fixtures
+  and `test/compress-fixtures`, seeded inputs that reach the compressor's rarer
+  paths (long literals and matches, RLE and raw blocks, raw and FSE-coded
+  Huffman weights, Huffman table reuse across blocks, the FSE normalization
+  corner case, windows smaller than the input), generated reproducibly with
+  `test/gen-compress-fixtures.clj`;
+- round trips through the reference decoder and ours, over seeded inputs of
+  many shapes from 0 bytes to 1 MiB;
+- the FSE count normalization, which replaces Java's 64-bit arithmetic with
+  exact double arithmetic, against a BigInt transcription of the Java code.
+
+Both suites run once with WebAssembly and once without (`--jitless`). CI also
+runs them on Bun.
 
 ## License
 
-MIT. Copyright (c) 2020 Arjun Barrett (fzstd); copyright (c) 2026 replikativ
-contributors. XXH64 is Yann Collet's algorithm, implemented here from its
-specification.
+The decoder (`zstd.mjs`) is MIT: copyright (c) 2020 Arjun Barrett (fzstd),
+copyright (c) 2026 replikativ contributors (`LICENSE`). The compressor
+(`compress.mjs`) is a port of zstd-java, derived from aircompressor, and is
+under the Apache License 2.0 (`LICENSE-APACHE`, `NOTICE`). XXH64 is Yann
+Collet's algorithm, implemented here from its specification.

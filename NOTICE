@@ -9,7 +9,7 @@ compress.mjs is a JavaScript port of zstd-java
 aircompressor's pure-Java Zstandard implementation
 (https://github.com/airlift/aircompressor). Both are licensed under the
 Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0),
-and so is compress.mjs. aircompressor's own notice is reproduced in
+and so is compress.mjs; the License is in LICENSE-APACHE. aircompressor's own notice is reproduced in
 NOTICE-aircompressor.md.
 
 Modifications in the port by the replikativ contributors: 64-bit arithmetic

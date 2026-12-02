@@ -4,7 +4,9 @@
 //   node --jitless test/compress.mjs    the same without the JIT
 //
 // 1. Byte identity: every frame zstd-java wrote (test/compress-fixtures,
-//    test/fixtures) is reproduced exactly from its decompressed content.
+//    test/fixtures) is reproduced exactly from its decompressed content;
+//    the review cases (a stale Huffman table, a writer reaching its limit,
+//    the 3-byte sequence count) also round-trip.
 // 2. Round trips through the reference decoder (node:zlib) and ours, over
 //    seeded inputs of many shapes and sizes.
 // 3. The FSE count normalization, which replaces Java's 64-bit arithmetic,
@@ -72,6 +74,40 @@ for (const n of sizes) {
 for (const n of [0, 1, 100, 70000]) {
   const big = input(n + 13, 2), view = big.subarray(13);
   if (!same(decompress(compress(view)), view)) fail(`view at offset 13, ${n} bytes`);
+}
+
+// review cases: each decodes, through the reference and ours; the identity
+// with zstd-java is checked above with the other fixtures
+for (const name of ['stale', 'seq3', 'overrun-373']) {
+  const raw = new Uint8Array(zlib.zstdDecompressSync(fs.readFileSync(new URL(`./compress-fixtures/${name}.zst`, import.meta.url))));
+  const c = compress(raw);
+  try {
+    if (!same(new Uint8Array(zlib.zstdDecompressSync(c)), raw)) fail(`${name}: reference decoder differs`);
+  } catch (e) { fail(`${name}: reference decoder rejects the frame`, e.message); }
+  try {
+    if (!same(decompress(c), raw)) fail(`${name}: our decoder differs`);
+  } catch (e) { fail(`${name}: our decoder rejects the frame`, e.message); }
+}
+// a stream that reaches zstd-java's writer limit falls back to raw literals:
+// first call of a fresh instance, so the staging buffer is sized for it alone
+{
+  const fresh = await import('../compress.mjs?fresh');
+  const raw = new Uint8Array(fs.readFileSync(new URL('./compress-inputs/overrun-373.raw', import.meta.url)));
+  const want = new Uint8Array(fs.readFileSync(new URL('./compress-fixtures/overrun-373.zst', import.meta.url)));
+  try { if (!same(fresh.compress(raw), want)) fail('overrun-373 in a fresh instance differs from zstd-java'); }
+  catch (e) { fail('overrun-373 in a fresh instance', `${e.constructor.name}: ${e.message}`); }
+}
+// any ArrayBufferView compresses its bytes; anything else is a TypeError
+{
+  const bytes = input(10000, 2), expect = compress(bytes);
+  const views = [new Uint16Array(bytes.buffer, 0, 5000), new Float64Array(bytes.buffer, 0, 1250),
+    new DataView(bytes.buffer), Buffer.from(bytes)];
+  for (const v of views) if (!same(compress(v), expect)) fail(`compress(${v.constructor.name}) is not compress of its bytes`);
+  for (const bad of ['text', [1, 2, 3], bytes.buffer, null]) {
+    try { compress(bad); fail(`compress(${Object.prototype.toString.call(bad)}) did not throw`); }
+    catch (e) { if (!(e instanceof TypeError)) fail(`compress(${Object.prototype.toString.call(bad)})`, `${e.constructor.name} instead of TypeError`); }
+  }
+  for (const n of [2 ** 31 - 1, 2 ** 32 + 5]) if (maxCompressedLength(n) !== n + Math.floor(n / 256)) fail(`maxCompressedLength(${n})`);
 }
 
 // 3. normalization against the Java arithmetic, in BigInt

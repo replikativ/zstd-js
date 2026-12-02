@@ -5,7 +5,12 @@
 ;; searching, e.g. ones that reach the FSE normalization corner case) are
 ;; compressed too.
 ;;
-;;   clojure -Sdeps '{:deps {org.replikativ/zstd-java {:mvn/version "0.1.13"}}}' -M test/gen-compress-fixtures.clj
+;;   node test/gen-inputs.mjs
+;;   clojure -Sdeps '{:deps {org.replikativ/zstd-java {:mvn/version "0.1.14"}}}' -M test/gen-compress-fixtures.clj
+;;
+;; zstd-java 0.1.14 discards a Huffman table built for a block it stores raw
+;; (0.1.13 kept it, see test/compress-inputs/stale.raw); every other frame is
+;; the same with both.
 (import '[org.replikativ.zstd ZstdJavaCompressor] '[java.util Arrays Random]
         '[java.io ByteArrayOutputStream])
 

@@ -64,10 +64,13 @@ function parameters(n) {
 
 /** An upper bound of compress(data).length for data.length == n. */
 export function maxCompressedLength(n) {
-  let r = n + (n >>> 8);
+  let r = n + Math.floor(n / 256);
   if (n < MAX_BLOCK_SIZE) r += (MAX_BLOCK_SIZE - n) >>> 11;
   return r;
 }
+
+// zstd-java's limit: lengths are Java ints
+const MAX_INPUT = 0x7fffffff;
 
 // ------------------------------------------------------------ bit writer
 // Bits are appended low first and written out whole bytes at a time; the
@@ -412,17 +415,17 @@ class HuffmanTable {
   }
 
   // Writes the table description; returns its length.
-  write(out, o) {
+  write(out, o, size) {
     const maxBits = this.maxBits, maxSymbol = this.maxSymbol;
     for (let s = 0; s < maxSymbol; s++) {
       const b = this.bits[s];
       weights[s] = b == 0 ? 0 : maxBits + 1 - b;
     }
-    let size = compressWeights(out, o + 1, weights, maxSymbol);
-    if (maxSymbol > 127 && size > 127) throw new Error('Huffman weights too large');
-    if (size != 0 && size != 1 && size < maxSymbol >> 1) {
-      out[o] = size;
-      return size + 1;
+    let wsize = compressWeights(out, o + 1, size - 1, weights, maxSymbol);
+    if (maxSymbol > 127 && wsize > 127) throw new Error('Huffman weights too large');
+    if (wsize != 0 && wsize != 1 && wsize < maxSymbol >> 1) {
+      out[o] = wsize;
+      return wsize + 1;
     }
     const entries = maxSymbol;
     out[o] = 127 + entries;
@@ -558,7 +561,7 @@ function setMaxHeight(lastNonZero, maxBits) {
   return maxBits;
 }
 
-function compressWeights(out, o, input, n) {
+function compressWeights(out, o, size, input, n) {
   if (n <= 1) return 0;
   histogram(input, n, weightCounts);
   const maxSymbol = findMaxSymbol(weightCounts, HUF_MAX_TABLE_LOG);
@@ -569,8 +572,8 @@ function compressWeights(out, o, input, n) {
   normalizeCounts(weightNorm, tableLog, weightCounts, n, maxSymbol);
   const header = writeNormalizedCounts(out, o, weightNorm, maxSymbol, tableLog);
   weightFse.init(weightNorm, maxSymbol, tableLog);
-  const size = fseCompress(out, o + header, 0x7fffffff, input, n, weightFse);
-  return size == 0 ? 0 : header + size;
+  const written = fseCompress(out, o + header, size - header, input, n, weightFse);
+  return written == 0 ? 0 : header + written;
 }
 
 function hufOptimalBits(maxBits, inputSize, maxSymbol) {
@@ -584,13 +587,14 @@ function hufOptimalBits(maxBits, inputSize, maxSymbol) {
 // does not fit. Symbols are written from the last to the first.
 function hufStream(out, o, size, input, p, n, table) {
   if (size < 8) return 0;
-  const values = table.values, bits = table.bits, dv = OUTV;
+  const values = table.values, bits = table.bits, dv = OUTV, lim = o + size - 8;
   let pos = o, acc = 0, nb = 0;
   for (let i = p + n - 1; i >= p; i--) {
     const sym = input[i], v = values[sym], k = bits[sym];
     if (nb + k < 32) acc |= v << nb, nb += k;
     else {
-      dv.setInt32(pos, acc | (v << nb), true);
+      // past the limit the stream has failed (closeStream reports 0): stop writing
+      if (pos <= lim) dv.setInt32(pos, acc | (v << nb), true);
       pos += 4;
       acc = v >>> (32 - nb);
       nb += k - 32;
@@ -600,11 +604,13 @@ function hufStream(out, o, size, input, p, n, table) {
 }
 
 // Appends the end mark and the last bytes; 0 when zstd-java's writer would
-// have overrun its buffer (it keeps the last 8 bytes free).
+// have reached its limit (it keeps the last 8 bytes of its buffer free). The
+// loops write 4 bytes only at positions up to that limit, so they stay in the
+// buffer; a stream past it is discarded.
 function closeStream(dv, o, size, pos, acc, nb) {
   if (nb + 1 < 32) acc |= 1 << nb, nb += 1;
   else {
-    dv.setInt32(pos, acc | (1 << nb), true);
+    if (pos <= o + size - 8) dv.setInt32(pos, acc | (1 << nb), true);
     pos += 4;
     acc = 0, nb = 0;
   }
@@ -895,7 +901,7 @@ function encodeLiterals(c, out, o, size) {
     const fresh = c.hufTemp;
     c.prevCandidate = c.hufTemp, c.tempCandidate = c.hufPrev;
     fresh.init(counts, maxSymbol, hufOptimalBits(MAX_HUFFMAN_TABLE_LOG, n, maxSymbol));
-    tableSize = fresh.write(out, o + h);
+    tableSize = fresh.write(out, o + h, size - h);
     if (canReuse && previous.estimateCompressedSize(counts, maxSymbol) <= tableSize + fresh.estimateCompressedSize(counts, maxSymbol)) {
       table = previous, reuse = true, tableSize = 0;
       c.prevCandidate = c.hufPrev, c.tempCandidate = c.hufTemp;
@@ -985,7 +991,7 @@ function compressSequences(c, out, o, size) {
 
 function encodeSequences(c, out, o, size, mlT, ofT, llT) {
   const mlc = c.mlCodes, ofc = c.ofCodes, llc = c.llCodes;
-  const lls = c.litLengths, mls = c.matchLengths, ofs = c.offsets, n = c.seqCount, dv = OUTV;
+  const lls = c.litLengths, mls = c.matchLengths, ofs = c.offsets, n = c.seqCount, dv = OUTV, lim = o + size - 8;
   const mlNext = mlT.nextState, mlDnb = mlT.dnb, mlDfs = mlT.dfs;
   const ofNext = ofT.nextState, ofDnb = ofT.dnb, ofDfs = ofT.dfs;
   const llNext = llT.nextState, llDnb = llT.dnb, llDfs = llT.dfs;
@@ -998,29 +1004,29 @@ function encodeSequences(c, out, o, size, mlT, ofT, llT) {
       // the three state transitions: offset, match length, literal length
       k = (ofS + ofDnb[oc]) >>> 16, v = ofS & ((1 << k) - 1), ofS = ofNext[(ofS >>> k) + ofDfs[oc]];
       if (nb + k < 32) acc |= v << nb, nb += k;
-      else { dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
+      else { if (pos <= lim) dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
       k = (mlS + mlDnb[mc]) >>> 16, v = mlS & ((1 << k) - 1), mlS = mlNext[(mlS >>> k) + mlDfs[mc]];
       if (nb + k < 32) acc |= v << nb, nb += k;
-      else { dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
+      else { if (pos <= lim) dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
       k = (llS + llDnb[lc]) >>> 16, v = llS & ((1 << k) - 1), llS = llNext[(llS >>> k) + llDfs[lc]];
       if (nb + k < 32) acc |= v << nb, nb += k;
-      else { dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
+      else { if (pos <= lim) dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
     }
     k = LL_BITS[lc], v = lls[i] & ((1 << k) - 1);
     if (nb + k < 32) acc |= v << nb, nb += k;
-    else { dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
+    else { if (pos <= lim) dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
     k = ML_BITS[mc], v = mls[i] & ((1 << k) - 1);
     if (nb + k < 32) acc |= v << nb, nb += k;
-    else { dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
+    else { if (pos <= lim) dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
     k = oc, v = ofs[i] & ((1 << k) - 1);
     if (nb + k < 32) acc |= v << nb, nb += k;
-    else { dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
+    else { if (pos <= lim) dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
   }
   // final states: match length, offset, literal length
   for (const [st, lg] of [[mlS, mlT.log], [ofS, ofT.log], [llS, llT.log]]) {
     k = lg, v = st & ((1 << k) - 1);
     if (nb + k < 32) acc |= v << nb, nb += k;
-    else { dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
+    else { if (pos <= lim) dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
   }
   const s = closeStream(dv, o, size, pos, acc, nb);
   if (s <= 0) throw new Error('output buffer too small');
@@ -1053,8 +1059,14 @@ function compressBlock(c, src, dv, start, size, out, o, room) {
   const litSize = encodeLiterals(c, out, o, room);
   const seqSize = compressSequences(c, out, o + litSize, room - litSize);
   const total = litSize + seqSize;
-  if (total == 0) return 0;
-  if (total > size - minimumGain(size)) return 0;
+  // Not committed: the block is stored raw, so the decoder never sees a
+  // Huffman table built for it; drop it as a candidate, or a later block
+  // reusing it (treeless literals) could not be decoded. (zstd-java
+  // fix/stale-huffman-table; inherited from aircompressor 3.16.)
+  if (total == 0 || total > size - minimumGain(size)) {
+    c.prevCandidate = c.hufPrev, c.tempCandidate = c.hufTemp;
+    return 0;
+  }
   c.commit();
   return total;
 }
@@ -1062,11 +1074,15 @@ function compressBlock(c, src, dv, start, size, out, o, room) {
 /**
  * Compresses `data` to one zstd frame with its content size and an XXH64
  * checksum: byte for byte what zstd-java writes.
- * @param {Uint8Array} data
+ * @param {ArrayBufferView} data the bytes of any typed array, DataView or Buffer
  * @returns {Uint8Array}
  */
 export function compress(data) {
-  const n = data.length, p = parameters(n), c = context(p, n);
+  if (!ArrayBuffer.isView(data)) throw new TypeError('compress: expected a typed array, DataView or Buffer');
+  if (!(data instanceof u8)) data = new u8(data.buffer, data.byteOffset, data.byteLength);
+  const n = data.length;
+  if (n > MAX_INPUT) throw new RangeError(`compress: input of ${n} bytes exceeds the limit of ${MAX_INPUT}`);
+  const p = parameters(n), c = context(p, n);
   // zstd-java's buffer is maxCompressedLength; the slack takes over-writes
   const cap = maxCompressedLength(n);
   if (STAGE.length < cap + 16) STAGE = new u8(cap + 16), STAGEV = new DataView(STAGE.buffer);
@@ -1106,5 +1122,6 @@ export function compress(data) {
   return out.slice(0, o + 4);
 }
 
-// for the tests: the normalization that replaces Java's 64-bit arithmetic
+// Internal, not part of the API (and not in compress.d.ts): the tests check
+// the normalization that replaces Java's 64-bit arithmetic against BigInt.
 export { normalizeCounts as _normalizeCounts };

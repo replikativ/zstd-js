@@ -2,3 +2,5 @@ node_modules/
 *.tgz
 xxh64/*.o
 xxh64/*.wasm
+test/compress-inputs/stale.raw
+test/compress-inputs/seq3.raw

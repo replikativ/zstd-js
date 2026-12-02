@@ -6,11 +6,13 @@
 ;; compressed too.
 ;;
 ;;   node test/gen-inputs.mjs
-;;   clojure -Sdeps '{:deps {org.replikativ/zstd-java {:mvn/version "0.1.14"}}}' -M test/gen-compress-fixtures.clj
+;;   clojure -Sdeps '{:deps {org.replikativ/zstd-java {:mvn/version "0.1.15"}}}' -M test/gen-compress-fixtures.clj
 ;;
-;; zstd-java 0.1.14 discards a Huffman table built for a block it stores raw
-;; (0.1.13 kept it, see test/compress-inputs/stale.raw); every other frame is
-;; the same with both.
+;; The fixtures are zstd-java 0.1.15's output (generated from its release
+;; branch with {:local/root "../zstd-pure"} before it was on Clojars). 0.1.14
+;; discards a Huffman table built for a block it stores raw (0.1.13 kept it, see
+;; test/compress-inputs/stale.raw); 0.1.15 sorts byte 0 with the other symbols
+;; when building Huffman codes, which changes most frames.
 (import '[org.replikativ.zstd ZstdJavaCompressor] '[java.util Arrays Random]
         '[java.io ByteArrayOutputStream])
 

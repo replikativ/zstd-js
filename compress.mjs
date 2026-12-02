@@ -280,11 +280,16 @@ function normalizeCounts2(norm, tableLog, counts, total, maxSymbol) {
 }
 
 // Writes the FSE table description at out[o]; returns its length.
-function writeNormalizedCounts(out, o, norm, maxSymbol, tableLog) {
+// A block's sequences do not fit its output: the block is stored raw
+// (zstd-java's IllegalArgumentException, libzstd's dstSize_tooSmall).
+class OutputTooSmall extends Error {}
+
+function writeNormalizedCounts(out, o, limit, norm, maxSymbol, tableLog) {
   const start = o, size = 1 << tableLog;
   let bitCount = 4, bitStream = tableLog - FSE_MIN_TABLE_LOG, remaining = size + 1, threshold = size;
   let tableBitCount = tableLog + 1, symbol = 0, previousIs0 = false;
   const flush16 = () => {
+    if (o + 2 > limit) throw new OutputTooSmall();
     out[o] = bitStream, out[o + 1] = bitStream >>> 8;
     o += 2;
     bitStream >>>= 16;
@@ -326,6 +331,7 @@ function writeNormalizedCounts(out, o, norm, maxSymbol, tableLog) {
       bitCount -= 16;
     }
   }
+  if (o + 2 > limit) throw new OutputTooSmall();
   out[o] = bitStream, out[o + 1] = bitStream >>> 8;
   o += (bitCount + 7) >> 3;
   return o - start;
@@ -428,6 +434,9 @@ class HuffmanTable {
       return wsize + 1;
     }
     const entries = maxSymbol;
+    // the header byte 127 + entries holds at most 128 (libzstd refuses too);
+    // the caller stores the literals raw (zstd-java 0.1.15)
+    if (entries > 128) return 0;
     out[o] = 127 + entries;
     let p = o + 1;
     weights[maxSymbol] = 0;
@@ -449,19 +458,18 @@ class HuffmanTable {
 }
 
 function buildTree(counts, maxSymbol) {
-  // leaves by descending count, ties by symbol, symbol 0 fixed at 0 (zstd-java)
-  nodeCount[0] = counts[0];
-  nodeSymbol[0] = 0;
+  // leaves by descending count, ties by symbol; symbol 0 sorted like the rest
+  // (zstd-java 0.1.15; aircompressor kept it first whatever its count)
   bucketStart.fill(0);
-  for (let s = 1; s <= maxSymbol; s++) bucketStart[32 - Math.clz32(counts[s])]++;
-  let position = 1;
+  for (let s = 0; s <= maxSymbol; s++) bucketStart[32 - Math.clz32(counts[s])]++;
+  let position = 0;
   for (let b = 33; b >= 0; b--) {
     const size = bucketStart[b];
     bucketStart[b] = position;
     position += size;
   }
   bucketNext.set(bucketStart);
-  for (let s = 1; s <= maxSymbol; s++) {
+  for (let s = 0; s <= maxSymbol; s++) {
     const c = counts[s], at = bucketNext[32 - Math.clz32(c)]++;
     nodeCount[at] = c;
     nodeSymbol[at] = s;
@@ -570,7 +578,7 @@ function compressWeights(out, o, size, input, n) {
   if (maxCount == 1) return 0;
   const tableLog = fseOptimalTableLog(HUF_MAX_FSE_TABLE_LOG, n, maxSymbol);
   normalizeCounts(weightNorm, tableLog, weightCounts, n, maxSymbol);
-  const header = writeNormalizedCounts(out, o, weightNorm, maxSymbol, tableLog);
+  const header = writeNormalizedCounts(out, o, o + size, weightNorm, maxSymbol, tableLog);
   weightFse.init(weightNorm, maxSymbol, tableLog);
   const written = fseCompress(out, o + header, size - header, input, n, weightFse);
   return written == 0 ? 0 : header + written;
@@ -902,6 +910,10 @@ function encodeLiterals(c, out, o, size) {
     c.prevCandidate = c.hufTemp, c.tempCandidate = c.hufPrev;
     fresh.init(counts, maxSymbol, hufOptimalBits(MAX_HUFFMAN_TABLE_LOG, n, maxSymbol));
     tableSize = fresh.write(out, o + h, size - h);
+    if (tableSize == 0) {
+      c.prevCandidate = c.hufPrev, c.tempCandidate = c.hufTemp;
+      return rawLiterals(out, o, lits, n);
+    }
     if (canReuse && previous.estimateCompressedSize(counts, maxSymbol) <= tableSize + fresh.estimateCompressedSize(counts, maxSymbol)) {
       table = previous, reuse = true, tableSize = 0;
       c.prevCandidate = c.hufPrev, c.tempCandidate = c.hufTemp;
@@ -938,17 +950,17 @@ function selectEncodingType(largest, n, defaultLog, defaultAllowed) {
   return 2;
 }
 
-function buildTable(c, table, out, o, n, maxLog, codes, maxSymbol) {
+function buildTable(c, table, out, o, limit, n, maxLog, codes, maxSymbol) {
   const counts = c.seqCounts;
   const tableLog = fseOptimalTableLog(maxLog, n, maxSymbol);
   if (counts[codes[n - 1]] > 1) counts[codes[n - 1]]--, n--;
   normalizeCounts(c.seqNorm, tableLog, counts, n, maxSymbol);
   table.init(c.seqNorm, maxSymbol, tableLog);
-  return writeNormalizedCounts(out, o, c.seqNorm, maxSymbol, tableLog);
+  return writeNormalizedCounts(out, o, limit, c.seqNorm, maxSymbol, tableLog);
 }
 
 // One of the three code streams: its mode byte value, written description, table.
-function codeTable(c, out, o, codes, n, maxSymbolAllowed, defaultLog, defaultOk, work, def, maxLog) {
+function codeTable(c, out, o, limit, codes, n, maxSymbolAllowed, defaultLog, defaultOk, work, def, maxLog) {
   const counts = c.seqCounts;
   histogram(codes, n, counts);
   const maxSymbol = findMaxSymbol(counts, maxSymbolAllowed), largest = findLargestCount(counts, maxSymbol);
@@ -959,14 +971,16 @@ function codeTable(c, out, o, codes, n, maxSymbolAllowed, defaultLog, defaultOk,
     return [type, 1, work];
   }
   if (type == 0) return [type, 0, def];
-  return [type, buildTable(c, work, out, o, n, maxLog, codes, maxSymbol), work];
+  return [type, buildTable(c, work, out, o, limit, n, maxLog, codes, maxSymbol), work];
 }
 
 const always = () => true;
 const ofDefaultOk = (m) => m < DEFAULT_MAX_OF;
 
 function compressSequences(c, out, o, size) {
-  const n = c.seqCount, start = o;
+  const n = c.seqCount, start = o, limit = o + size;
+  // sequence count and mode byte must fit (zstd-java's first check)
+  if (size <= 3 + 1) throw new OutputTooSmall();
   if (n < 0x7f) out[o++] = n;
   else if (n < LONG_NUMBER_OF_SEQUENCES) out[o] = (n >>> 8) | 0x80, out[o + 1] = n, o += 2;
   else {
@@ -975,13 +989,13 @@ function compressSequences(c, out, o, size) {
   }
   if (n == 0) return o - start;
   const header = o++;
-  let r = codeTable(c, out, o, c.llCodes, n, MAX_LL, 6, always, c.llTable, DEFAULT_LL, LL_TABLE_LOG);
+  let r = codeTable(c, out, o, limit, c.llCodes, n, MAX_LL, 6, always, c.llTable, DEFAULT_LL, LL_TABLE_LOG);
   const llType = r[0], ll = r[2];
   o += r[1];
-  r = codeTable(c, out, o, c.ofCodes, n, MAX_OF, 5, ofDefaultOk, c.ofTable, DEFAULT_OF, OF_TABLE_LOG);
+  r = codeTable(c, out, o, limit, c.ofCodes, n, MAX_OF, 5, ofDefaultOk, c.ofTable, DEFAULT_OF, OF_TABLE_LOG);
   const ofType = r[0], of = r[2];
   o += r[1];
-  r = codeTable(c, out, o, c.mlCodes, n, MAX_ML, 6, always, c.mlTable, DEFAULT_ML, ML_TABLE_LOG);
+  r = codeTable(c, out, o, limit, c.mlCodes, n, MAX_ML, 6, always, c.mlTable, DEFAULT_ML, ML_TABLE_LOG);
   const mlType = r[0], ml = r[2];
   o += r[1];
   out[header] = (llType << 6) | (ofType << 4) | (mlType << 2);
@@ -1029,7 +1043,7 @@ function encodeSequences(c, out, o, size, mlT, ofT, llT) {
     else { if (pos <= lim) dv.setInt32(pos, acc | (v << nb), true); pos += 4; acc = v >>> (32 - nb); nb += k - 32; }
   }
   const s = closeStream(dv, o, size, pos, acc, nb);
-  if (s <= 0) throw new Error('output buffer too small');
+  if (s <= 0) throw new OutputTooSmall();
   return s;
 }
 
@@ -1057,7 +1071,15 @@ function compressBlock(c, src, dv, start, size, out, o, room) {
   c.litLength += lastLiterals;
   generateCodes(c);
   const litSize = encodeLiterals(c, out, o, room);
-  const seqSize = compressSequences(c, out, o + litSize, room - litSize);
+  let seqSize;
+  try {
+    seqSize = compressSequences(c, out, o + litSize, room - litSize);
+  } catch (e) {
+    if (!(e instanceof OutputTooSmall)) throw e;
+    // the sequences do not fit: store the block raw (zstd-java 0.1.15)
+    c.prevCandidate = c.hufPrev, c.tempCandidate = c.hufTemp;
+    return 0;
+  }
   const total = litSize + seqSize;
   // Not committed: the block is stored raw, so the decoder never sees a
   // Huffman table built for it; drop it as a candidate, or a later block

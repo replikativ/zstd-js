@@ -76,6 +76,17 @@ for (const n of [0, 1, 100, 70000]) {
   if (!same(decompress(compress(view)), view)) fail(`view at offset 13, ${n} bytes`);
 }
 
+// zstd's golden compression inputs (test/golden, BSD): inputs that once broke
+// compressors must round-trip
+for (const f of fs.readdirSync(new URL('./golden/compression/', import.meta.url))) {
+  const raw = new Uint8Array(fs.readFileSync(new URL(`./golden/compression/${f}`, import.meta.url)));
+  try {
+    const c = compress(raw);
+    if (!same(new Uint8Array(zlib.zstdDecompressSync(c)), raw)) fail(`golden ${f}`, 'reference decoder differs');
+    if (!same(decompress(c), raw)) fail(`golden ${f}`, 'our decoder differs');
+  } catch (e) { fail(`golden ${f}`, e.stack); }
+}
+
 // review cases: each decodes, through the reference and ours; the identity
 // with zstd-java is checked above with the other fixtures
 for (const name of ['stale', 'seq3', 'overrun-373']) {
